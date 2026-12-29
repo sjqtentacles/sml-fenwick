@@ -4,11 +4,12 @@
 
 Fenwick trees (Binary Indexed Trees) and a lazy-propagation segment tree in
 pure Standard ML — O(log n) point updates, prefix/range sums, cumulative
-search, and range-add/range-sum, with a **persistent** (copy-on-update) API.
+search, and range-add/range-sum, with a **persistent** (path-copying) API.
 
 No dependencies, no FFI, no threads, no clock, no randomness: the same inputs
 always produce the same outputs under **MLton** and **Poly/ML**. Every update
-returns a new tree and never mutates its argument, so old versions stay valid.
+returns a new tree and never mutates its argument, so old versions stay valid;
+an update copies only O(log n) nodes and shares the rest.
 
 - **`Fenwick.Bit`** — a Fenwick tree / BIT: `prefixSum`, `rangeSum`, `update`,
   `set`, `total`, and `lowerBound` (binary lifting for cumulative-frequency
@@ -16,7 +17,9 @@ returns a new tree and never mutates its argument, so old versions stay valid.
 - **`Fenwick.Seg`** — a segment tree with lazy propagation: `rangeAdd` and
   `rangeSum` in O(log n), plus `pointSet`/`get` built on top.
 
-All indices are 0-based; ranges are inclusive `[lo, hi]`.
+All indices are 0-based; ranges are inclusive `[lo, hi]`. An empty range
+(`hi < lo`) sums to 0; any other index or range outside the tree raises
+`Subscript`, except that `prefixSum t i` is 0 for `i < 0`.
 
 ## API
 
@@ -120,18 +123,20 @@ examples/
   demo.sml       Fenwick + segment-tree walkthrough
 test/
   harness.sml    shared assertion harness
-  test.sml       prefix/range/lowerBound + lazy range-add vectors (46 checks)
+  test.sml       prefix/range/lowerBound + lazy range-add vectors (73 checks)
   entry.sml / main.sml
 tools/polybuild  Poly/ML build wrapper
 ```
 
 ## Tests
 
-46 deterministic checks against fixed integer arrays: Fenwick prefix sums
+73 deterministic checks against fixed integer arrays and list models: Fenwick prefix sums
 (`1,3,6,10,…,55`) cross-checked against a naive prefix, range sums, persistent
 `update`/`set`, and `lowerBound` cumulative search at every boundary; lazy
 segment-tree range-add/range-sum with layered overlapping updates, `pointSet`,
-and persistence (originals never mutate). Run `make all-tests` to verify
+and persistence (originals never mutate, versions share structure); `Subscript`
+on out-of-range indices; and every size 0..33 against a list model.
+Run `make all-tests` to verify
 identical output under both compilers.
 
 ## License
