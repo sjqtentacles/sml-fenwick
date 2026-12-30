@@ -1,180 +1,206 @@
 (* fenwick.sml - Fenwick tree (BIT) + lazy segment tree.
 
-   Internally array-backed; every public update copies the backing array(s)
-   first, so trees are persistent values (sharing nothing mutable). *)
+   Both are immutable binary trees. An update rebuilds only the O(log n) nodes
+   on the paths it touches and shares the rest, so trees are persistent
+   values. *)
 
 structure Fenwick :> FENWICK =
 struct
 
-  fun copy a = Array.tabulate (Array.length a, fn i => Array.sub (a, i))
-
   (* ---------------------------------------------------------------- *)
   structure Bit =
   struct
-    (* tree is 1-indexed of length n+1; n is the logical size. *)
-    type t = { n : int, tree : int array }
+    (* The Fenwick array laid out as a tree. Node (w, s, l, r) covers a run of
+       indices: l holds the first w of them (w a power of two), s is the sum of
+       l, and r holds the rest. The top-level right spine splits n into powers
+       of two, largest first, and ends in Nil; below it every tree is full. The
+       sums s are exactly the entries of the classic array. *)
+    datatype tree =
+        Nil
+      | Leaf of int
+      | Node of int * int * tree * tree
+
+    type t = { n : int, root : tree }
 
     fun size ({ n, ... } : t) = n
 
-    (* lowbit via two's-complement on Word (Int has no bitwise ops). *)
-    fun lowbit i =
-      let val w = Word.fromInt i
-      in Word.toInt (Word.andb (w, Word.~ w)) end
+    (* acc + sum of a tree, reading only its right spine *)
+    fun addSum (Nil, acc) = acc
+      | addSum (Leaf v, acc) = acc + v
+      | addSum (Node (_, s, _, r), acc) = addSum (r, acc + s)
 
-    (* in-place add of delta at 1-based index i, walking up the tree. *)
-    fun addAt (tree, n, i, delta) =
+    (* tree over f 0 .. f (n - 1), in O(n) *)
+    fun build (n, f) =
       let
-        fun go i =
-          if i > n then ()
-          else (Array.update (tree, i, Array.sub (tree, i) + delta);
-                go (i + lowbit i))
-      in go i end
+        fun node (w, l, r) = Node (w, addSum (l, 0), l, r)
+        fun full (lo, w) =
+          if w = 1 then Leaf (f lo)
+          else
+            let
+              val h = w div 2
+              val l = full (lo, h)
+            in node (h, l, full (lo + h, h)) end
+        (* w: a power of two, at least the largest one <= n - lo *)
+        fun spine (lo, w) =
+          if lo = n then Nil
+          else if w > n - lo then spine (lo, w div 2)
+          else
+            let val l = full (lo, w)
+            in node (w, l, spine (lo + w, w)) end
+        fun top w = if w > n div 2 then w else top (w * 2)
+      in { n = n, root = spine (0, top 1) } end
 
-    fun make n =
-      if n < 0 then raise Subscript
-      else { n = n, tree = Array.array (n + 1, 0) }
+    fun make n = if n < 0 then raise Subscript else build (n, fn _ => 0)
 
     fun fromList xs =
-      let
-        val n = List.length xs
-        val tree = Array.array (n + 1, 0)
-        val _ = List.foldl (fn (v, i) => (addAt (tree, n, i + 1, v); i + 1)) 0 xs
-      in { n = n, tree = tree } end
+      let val v = Vector.fromList xs
+      in build (Vector.length v, fn i => Vector.sub (v, i)) end
 
-    (* sum of logical [0..i] == internal prefix to (i+1). *)
-    fun prefixSum ({ tree, ... } : t) i =
+    (* sum of [0..i]; the low-order blocks are added first *)
+    fun prefixSum ({ n, root } : t) i =
       let
-        fun go (j, acc) = if j <= 0 then acc
-                          else go (j - lowbit j, acc + Array.sub (tree, j))
-      in if i < 0 then 0 else go (i + 1, 0) end
+        fun go (Nil, _) = 0
+          | go (Leaf v, _) = v
+          | go (Node (w, s, l, r), i) =
+              if i < w - 1 then go (l, i)
+              else if i = w - 1 then s
+              else go (r, i - w) + s
+      in
+        if i < 0 then 0
+        else if i >= n then raise Subscript
+        else go (root, i)
+      end
 
-    fun rangeSum t lo hi =
+    fun rangeSum (t as { n, ... } : t) lo hi =
       if hi < lo then 0
+      else if lo < 0 orelse hi >= n then raise Subscript
       else prefixSum t hi - prefixSum t (lo - 1)
 
-    fun get t i = rangeSum t i i
+    fun get ({ n, root } : t) i =
+      let
+        fun go (Nil, _) = raise Subscript
+          | go (Leaf v, _) = v
+          | go (Node (w, _, l, r), i) = if i < w then go (l, i) else go (r, i - w)
+      in if i < 0 orelse i >= n then raise Subscript else go (root, i) end
 
     fun total (t as { n, ... } : t) = prefixSum t (n - 1)
 
-    fun update ({ n, tree } : t) i delta =
-      if i < 0 orelse i >= n then raise Subscript
-      else
-        let val tree' = copy tree
-        in addAt (tree', n, i + 1, delta); { n = n, tree = tree' } end
+    fun update ({ n, root } : t) i delta =
+      let
+        fun go (Nil, _) = raise Subscript
+          | go (Leaf v, _) = Leaf (v + delta)
+          | go (Node (w, s, l, r), i) =
+              if i < w then Node (w, s + delta, go (l, i), r)
+              else Node (w, s, l, go (r, i - w))
+      in
+        if i < 0 orelse i >= n then raise Subscript
+        else { n = n, root = go (root, i) }
+      end
 
     fun set t i v = update t i (v - get t i)
 
-    fun toList (t as { n, ... } : t) = List.tabulate (n, fn i => get t i)
+    fun toList ({ root, ... } : t) =
+      let
+        fun go (Nil, acc) = acc
+          | go (Leaf v, acc) = v :: acc
+          | go (Node (_, _, l, r), acc) = go (l, go (r, acc))
+      in go (root, []) end
 
     (* smallest 0-based index whose prefix sum >= target (non-negative data). *)
-    fun lowerBound ({ n, tree } : t) target =
-      if target <= 0 then 0
-      else
-        let
-          (* highest power of two <= n *)
-          fun hp p = if p * 2 <= n then hp (p * 2) else p
-          val start = if n = 0 then 0 else hp 1
-          fun go (pos, p, rem) =
-            if p = 0 then pos
-            else
-              let val next = pos + p
-              in
-                if next <= n andalso Array.sub (tree, next) < rem
-                then go (next, p div 2, rem - Array.sub (tree, next))
-                else go (pos, p div 2, rem)
-              end
-          val pos = go (0, start, target)
-        in pos (* pos == count of elements with cumulative < target; index = pos *)
-        end
+    fun lowerBound ({ root, ... } : t) target =
+      let
+        (* pos = count of elements known to have cumulative sum < target *)
+        fun go (Node (w, s, l, r), pos, need) =
+              if s < need then go (r, pos + w, need - s) else go (l, pos, need)
+          | go (_, pos, _) = pos
+      in if target <= 0 then 0 else go (root, 0, target) end
   end
 
   (* ---------------------------------------------------------------- *)
   structure Seg =
   struct
-    (* tree/lazy are 1-indexed segment trees of length 4*max(n,1). *)
-    type t = { n : int, tree : int array, lz : int array }
+    (* Node (sum, add, l, r): sum is up to date; add is still to be applied to
+       every element below l and r. *)
+    datatype tree =
+        Leaf of int
+      | Node of int * int * tree * tree
+
+    (* root covers 0..n-1, or is an unused leaf when n = 0 *)
+    type t = { n : int, root : tree }
 
     fun size ({ n, ... } : t) = n
 
-    fun alloc n = Array.array (4 * (if n < 1 then 1 else n), 0)
+    fun sum (Leaf v) = v
+      | sum (Node (s, _, _, _)) = s
 
-    fun applyNode (tree, lz, node, lo, hi, delta) =
-      (Array.update (tree, node, Array.sub (tree, node) + delta * (hi - lo + 1));
-       Array.update (lz, node, Array.sub (lz, node) + delta))
+    fun applyNode (Leaf v, _, _, d) = Leaf (v + d)
+      | applyNode (Node (s, a, l, r), lo, hi, d) = Node (s + d * (hi - lo + 1), a + d, l, r)
 
-    fun pushDown (tree, lz, node, lo, hi) =
-      let val d = Array.sub (lz, node)
+    (* children of a node over lo..hi with its pending add applied to them *)
+    fun pushDown (a, l, r, lo, mid, hi) =
+      if a = 0 then (l, r)
+      else (applyNode (l, lo, mid, a), applyNode (r, mid + 1, hi, a))
+
+    fun build (n, f) =
+      let
+        fun go (lo, hi) =
+          if lo = hi then Leaf (f lo)
+          else
+            let
+              val mid = (lo + hi) div 2
+              val l = go (lo, mid)
+              val r = go (mid + 1, hi)
+            in Node (sum l + sum r, 0, l, r) end
+      in { n = n, root = if n > 0 then go (0, n - 1) else Leaf 0 } end
+
+    fun make n = if n < 0 then raise Subscript else build (n, fn _ => 0)
+
+    fun fromList xs =
+      let val v = Vector.fromList xs
+      in build (Vector.length v, fn i => Vector.sub (v, i)) end
+
+    fun rangeAdd (t as { n, root } : t) l r delta =
+      let
+        fun go (t, lo, hi) =
+          if r < lo orelse hi < l then t
+          else if l <= lo andalso hi <= r then applyNode (t, lo, hi, delta)
+          else
+            case t of
+              Leaf _ => t
+            | Node (_, a, lt, rt) =>
+                let
+                  val mid = (lo + hi) div 2
+                  val (lt, rt) = pushDown (a, lt, rt, lo, mid, hi)
+                  val lt = go (lt, lo, mid)
+                  val rt = go (rt, mid + 1, hi)
+                in Node (sum lt + sum rt, 0, lt, rt) end
       in
-        if d <> 0 andalso lo <> hi then
-          let val mid = (lo + hi) div 2
-          in applyNode (tree, lz, node * 2, lo, mid, d);
-             applyNode (tree, lz, node * 2 + 1, mid + 1, hi, d);
-             Array.update (lz, node, 0)
-          end
-        else ()
+        if l > r then t
+        else if l < 0 orelse r >= n then raise Subscript
+        else { n = n, root = go (root, 0, n - 1) }
       end
 
-    fun buildFrom (arr : int array) =
+    fun rangeSum ({ n, root } : t) l r =
       let
-        val n = Array.length arr
-        val tree = alloc n
-        val lz = alloc n
-        fun build (node, lo, hi) =
-          if lo = hi then Array.update (tree, node, Array.sub (arr, lo))
+        fun go (t, lo, hi) =
+          if r < lo orelse hi < l then 0
+          else if l <= lo andalso hi <= r then sum t
           else
-            let val mid = (lo + hi) div 2
-            in build (node * 2, lo, mid);
-               build (node * 2 + 1, mid + 1, hi);
-               Array.update (tree, node,
-                 Array.sub (tree, node * 2) + Array.sub (tree, node * 2 + 1))
-            end
-        val () = if n > 0 then build (1, 0, n - 1) else ()
-      in { n = n, tree = tree, lz = lz } end
-
-    fun make n = if n < 0 then raise Subscript else buildFrom (Array.array (n, 0))
-    fun fromList xs = buildFrom (Array.fromList xs)
-
-    fun rangeAddArr (tree, lz, n, l, r, delta) =
-      let
-        fun go (node, lo, hi) =
-          if r < lo orelse hi < l then ()
-          else if l <= lo andalso hi <= r then applyNode (tree, lz, node, lo, hi, delta)
-          else
-            let val mid = (lo + hi) div 2
-            in pushDown (tree, lz, node, lo, hi);
-               go (node * 2, lo, mid);
-               go (node * 2 + 1, mid + 1, hi);
-               Array.update (tree, node,
-                 Array.sub (tree, node * 2) + Array.sub (tree, node * 2 + 1))
-            end
-      in if n > 0 then go (1, 0, n - 1) else () end
-
-    fun rangeAdd ({ n, tree, lz } : t) lo hi delta =
-      if lo > hi then { n = n, tree = copy tree, lz = copy lz }
-      else if lo < 0 orelse hi >= n then raise Subscript
-      else
-        let val tree' = copy tree and lz' = copy lz
-        in rangeAddArr (tree', lz', n, lo, hi, delta); { n = n, tree = tree', lz = lz' } end
-
-    fun rangeSum ({ n, tree, lz } : t) l r =
-      if l > r then 0
-      else if l < 0 orelse r >= n then raise Subscript
-      else
-        let
-          (* read-only query still pushes lazy into a scratch copy *)
-          val tree' = copy tree and lz' = copy lz
-          fun go (node, lo, hi) =
-            if r < lo orelse hi < l then 0
-            else if l <= lo andalso hi <= r then Array.sub (tree', node)
-            else
-              let val mid = (lo + hi) div 2
-              in pushDown (tree', lz', node, lo, hi);
-                 go (node * 2, lo, mid) + go (node * 2 + 1, mid + 1, hi)
-              end
-        in if n > 0 then go (1, 0, n - 1) else 0 end
+            case t of
+              Leaf _ => 0
+            | Node (_, a, lt, rt) =>
+                let
+                  val mid = (lo + hi) div 2
+                  val (lt, rt) = pushDown (a, lt, rt, lo, mid, hi)
+                in go (lt, lo, mid) + go (rt, mid + 1, hi) end
+      in
+        if l > r then 0
+        else if l < 0 orelse r >= n then raise Subscript
+        else go (root, 0, n - 1)
+      end
 
     fun get t i = rangeSum t i i
-    fun total (t as { n, ... } : t) = if n = 0 then 0 else rangeSum t 0 (n - 1)
+    fun total ({ root, ... } : t) = sum root
     fun pointSet t i v = rangeAdd t i i (v - get t i)
     fun toList (t as { n, ... } : t) = List.tabulate (n, fn i => get t i)
   end
